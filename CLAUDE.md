@@ -29,6 +29,10 @@ Full requirements live in [`docs/PRD.md`](docs/PRD.md) — read it before implem
 - Kernel bugs here can crash or hang the whole machine. Develop and test only on a disposable VM or spare Pi — never the primary machine. Snapshot the VM often.
 - The `copy_to_user()`/`copy_from_user()` boundary in `read()`/`write()` is the most likely source of bugs — treat buffer bounds and user-pointer validation as carefully as the AT-command parsing logic itself.
 
+## Git conventions
+
+- Do not add a `Co-Authored-By: Claude` trailer (or similar AI-attribution trailer) to commit messages in this repo.
+
 ## Expected commands (once the Makefile exists)
 
 Standard out-of-tree kbuild flow — verify against the actual `Makefile` once written:
