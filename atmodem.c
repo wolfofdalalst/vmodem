@@ -25,12 +25,22 @@
 #include <linux/string.h>
 #include <linux/minmax.h>
 #include <linux/errno.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/ioctl.h>
 
 #define DEVICE_NAME	"atmodem0"
 #define CLASS_NAME	"atmodem"
+#define PROC_NAME	"atmodem"
 #define CMD_BUF_SIZE	128
 #define RESP_BUF_SIZE	128
 #define REG_DELAY_MS	3000
+
+/* ioctl reset: no separate uapi header for a single-command POC ioctl;
+ * a real driver would put this in a shared include/uapi/ header instead.
+ */
+#define ATMODEM_IOC_MAGIC	'a'
+#define ATMODEM_IOC_RESET	_IO(ATMODEM_IOC_MAGIC, 0)
 
 /* class_create() dropped its owner argument in Linux 6.4. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
@@ -57,6 +67,7 @@ static struct cdev atmodem_cdev;
 static struct class *atmodem_class;
 static struct device *atmodem_device;
 static struct timer_list atmodem_reg_timer;
+static struct proc_dir_entry *atmodem_proc;
 
 /* Single fixed device node, no multi-instance support: one global,
  * spinlock-protected state block is enough. The spinlock (not a mutex)
@@ -122,6 +133,11 @@ static void atmodem_process_command(const char *cmd)
 			atmodem_state = STATE_REGISTERED;
 		/* hangup with nothing to hang up on is a harmless no-op */
 		snprintf(resp, sizeof(resp), "\r\nOK\r\n");
+	} else if (strcmp(cmd, "AT+CGMI") == 0) {
+		snprintf(resp, sizeof(resp), "\r\nVMODEM\r\n\r\nOK\r\n");
+	} else if (strcmp(cmd, "ATI") == 0) {
+		snprintf(resp, sizeof(resp),
+			 "\r\nVMODEM Virtual Modem v0.1\r\n\r\nOK\r\n");
 	} else {
 		snprintf(resp, sizeof(resp), "\r\nERROR\r\n");
 	}
@@ -138,6 +154,66 @@ static void atmodem_reg_timer_cb(struct timer_list *t)
 	if (atmodem_state == STATE_SEARCHING)
 		atmodem_state = STATE_REGISTERED;
 	spin_unlock_irqrestore(&atmodem_lock, flags);
+}
+
+static const char *atmodem_state_name(enum modem_state st)
+{
+	switch (st) {
+	case STATE_SEARCHING:
+		return "SEARCHING";
+	case STATE_REGISTERED:
+		return "REGISTERED";
+	case STATE_CONNECTED:
+		return "CONNECTED";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+static int atmodem_proc_show(struct seq_file *m, void *v)
+{
+	unsigned long flags;
+	enum modem_state st;
+
+	spin_lock_irqsave(&atmodem_lock, flags);
+	st = atmodem_state;
+	spin_unlock_irqrestore(&atmodem_lock, flags);
+
+	seq_printf(m, "state: %s\n", atmodem_state_name(st));
+	return 0;
+}
+
+static int atmodem_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, atmodem_proc_show, NULL);
+}
+
+static const struct proc_ops atmodem_proc_ops = {
+	.proc_open = atmodem_proc_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static long atmodem_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	unsigned long flags;
+
+	switch (cmd) {
+	case ATMODEM_IOC_RESET:
+		spin_lock_irqsave(&atmodem_lock, flags);
+		atmodem_state = STATE_SEARCHING;
+		atmodem_resp_len = 0;
+		atmodem_resp_pos = 0;
+		spin_unlock_irqrestore(&atmodem_lock, flags);
+		/* Re-arm the registration timer so the demo sequence can be
+		 * repeated without rmmod/insmod.
+		 */
+		mod_timer(&atmodem_reg_timer, jiffies + msecs_to_jiffies(REG_DELAY_MS));
+		return 0;
+	default:
+		return -ENOTTY;
+	}
 }
 
 static int atmodem_open(struct inode *inode, struct file *file)
@@ -217,6 +293,7 @@ static const struct file_operations atmodem_fops = {
 	.release = atmodem_release,
 	.read = atmodem_read,
 	.write = atmodem_write,
+	.unlocked_ioctl = atmodem_ioctl,
 };
 
 static int __init atmodem_init(void)
@@ -253,6 +330,13 @@ static int __init atmodem_init(void)
 		goto err_class;
 	}
 
+	atmodem_proc = proc_create(PROC_NAME, 0444, NULL, &atmodem_proc_ops);
+	if (!atmodem_proc) {
+		pr_err("atmodem: failed to create /proc/%s\n", PROC_NAME);
+		ret = -ENOMEM;
+		goto err_device;
+	}
+
 	spin_lock_init(&atmodem_lock);
 	atmodem_state = STATE_SEARCHING;
 	atmodem_resp_len = 0;
@@ -264,6 +348,8 @@ static int __init atmodem_init(void)
 	pr_info("atmodem: loaded, /dev/%s ready (state=SEARCHING)\n", DEVICE_NAME);
 	return 0;
 
+err_device:
+	device_destroy(atmodem_class, atmodem_devt);
 err_class:
 	class_destroy(atmodem_class);
 err_cdev:
@@ -276,6 +362,7 @@ err_chrdev:
 static void __exit atmodem_exit(void)
 {
 	atmodem_timer_delete_sync(&atmodem_reg_timer);
+	remove_proc_entry(PROC_NAME, NULL);
 	device_destroy(atmodem_class, atmodem_devt);
 	class_destroy(atmodem_class);
 	cdev_del(&atmodem_cdev);

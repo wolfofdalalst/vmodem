@@ -9,7 +9,7 @@ A proof-of-concept Linux kernel module that emulates a serial AT-command modem a
 - A working, loadable kernel module registering a `/dev/atmodem0` character device
 - Support for at least 4 AT commands with state-appropriate responses
 - An internal state machine (searching → registered → connected → back to registered on hangup) driven entirely by those commands
-- Fully self-contained: no external hardware, no real modem, buildable and testable on a spare VM or the Pi from the earlier project
+- Fully self-contained: no external hardware, no real modem, buildable and testable directly on the dev machine
 - Scoped as a few-day POC, not a production driver
 
 ## 3. Non-Goals
@@ -22,8 +22,8 @@ A proof-of-concept Linux kernel module that emulates a serial AT-command modem a
 
 ## 4. Target Environment
 
-- A disposable Linux VM (recommended) or the Raspberry Pi from the testbed project — kernel bugs can crash or hang the machine, so avoid your primary daily-driver machine.
-- Kernel headers matching the running kernel (`linux-headers-$(uname -r)`), `build-essential`, and standard `make` / `insmod` / `rmmod` / `dmesg` tooling.
+- Arch Linux, `linux-lts` kernel — developed and tested directly on the dev machine (a deliberate choice for this iteration; the earlier plan to isolate testing to a disposable VM/Pi was dropped once development moved off the original Windows machine onto this Linux box). Kernel bugs can still crash or hang the machine, so treat load/unload cycles with care regardless.
+- Kernel headers matching the running kernel (`linux-lts-headers`, matched to `uname -r` — not the plain `linux-headers` package, which tracks the mainline kernel), `base-devel`, and standard `make` / `insmod` / `rmmod` / `dmesg` tooling.
 - No additional hardware or paid tooling required.
 
 ## 5. Functional Requirements (P0 — must-have)
@@ -82,10 +82,10 @@ State machine: `SEARCHING → REGISTERED → CONNECTED`, with `ATH` returning to
 
 ## 9. Risks / Safety Notes
 
-- Kernel-space bugs (bad pointers, missing bounds checks) can crash or hang the whole machine — develop on a VM/Pi you can freely reboot, snapshot the VM often, never test on your main machine.
+- Kernel-space bugs (bad pointers, missing bounds checks) can crash or hang the whole machine — this project is developed and tested directly on the dev machine rather than an isolated VM/Pi, so be ready for the occasional reboot and save work before every `insmod`/`rmmod` cycle.
 - The `copy_to_user()` / `copy_from_user()` boundary between kernel and user space is the most common source of first-driver bugs — worth being as careful with as the AT-command logic itself.
 
 ## 10. Open Questions
 
-- VM or Raspberry Pi for development — which is easier for you to reset if the module crashes it? (self)
-- Is the P1 ioctl reset worth adding before demoing, or does the fixed load-time delay (R6) give enough repeatability on its own? (self)
+- ~~VM or Raspberry Pi for development~~ — resolved: developed and tested directly on the Arch Linux dev machine.
+- ~~Is the P1 ioctl reset worth adding~~ — resolved: implemented, along with the other two P1 items (identity strings, `/proc/atmodem`). See `README.md`'s Verified section for the confirmed end-to-end run.
